@@ -233,16 +233,26 @@ func SyncPrefix(ctx context.Context, logger *slog.Logger, source *Client, target
 			}
 			secretPath := leafPath(root, JoinPath(sub, leaf))
 			data, err := srcKV.get(ctx, secretPath)
+			if errors.Is(err, api.ErrSecretNotFound) || (err == nil && data == nil) {
+				// Listed but unreadable, e.g. a KV v2 secret whose
+				// latest version is deleted. Nothing to copy.
+				logger.Debug("skipping secret with no data", "vault", source.label, "path", secretPath)
+				continue
+			}
 			if err != nil {
 				errs = append(errs, fmt.Errorf("get %q on source %q: %w", secretPath, source.label, err))
 				continue
 			}
+			ok := true
 			for _, t := range targetsKV {
 				if err := t.kv.put(ctx, secretPath, data); err != nil {
+					ok = false
 					errs = append(errs, fmt.Errorf("put %q on target %q: %w", secretPath, t.label, err))
 				}
 			}
-			synced++
+			if ok {
+				synced++
+			}
 		}
 		for _, dir := range subdirs {
 			walk(JoinPath(sub, dir))
