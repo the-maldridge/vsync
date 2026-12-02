@@ -26,11 +26,17 @@ func main() {
 
 func run() error {
 	var configPath string
-	var once bool
+	var once, showVersion bool
 	flag.StringVar(&configPath, "c", "config.yaml", "path to the YAML configuration file")
 	flag.StringVar(&configPath, "config", "config.yaml", "path to the YAML configuration file (alias of -c)")
 	flag.BoolVar(&once, "once", false, "run a single sync pass and exit non-zero if it fails")
+	flag.BoolVar(&showVersion, "V", false, "print build information and exit")
 	flag.Parse()
+
+	if showVersion {
+		fmt.Println(versionString())
+		return nil
+	}
 
 	cfg, err := config.Load(configPath)
 	if err != nil {

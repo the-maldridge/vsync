@@ -7,7 +7,20 @@ Authentication is Vault TLS certificate auth (`cert` auth method) only.
 
 ## Build
 
-    go build -o vsync .
+    make build
+
+builds a static binary (`CGO_ENABLED=0`, `-trimpath`) with the version,
+commit and commit date stamped in. `make build VERSION=v1.2.3` overrides
+the version, which otherwise comes from `git describe`. A plain
+`go build -o vsync .` also works; it reports version `dev` and takes the
+commit from the build's embedded VCS information.
+
+    $ ./vsync -V
+    vsync v1.2.3 (commit 0123456789ab, 2026-01-02T03:04:05Z, go1.26.2 linux/amd64)
+
+`-dirty` is appended to the commit when the tree had uncommitted
+changes. The date is the commit time, not the wall-clock build time, so
+rebuilding the same commit gives the same binary.
 
 ## Configure
 
