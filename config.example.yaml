@@ -41,6 +41,9 @@ prefixes:
     source_mount: secret
     target_mount: secret
     # sync_interval: 30s
+    # Rewrite every secret every pass, even if the target already matches
+    # (default: skip secrets whose data is unchanged). See README.
+    # always_write: true
     # Delete secrets under this prefix on the targets that are not on the
     # source. Permanent (all KV v2 versions); off by default. See README.
     # prune: true

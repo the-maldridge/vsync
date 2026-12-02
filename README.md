@@ -16,7 +16,7 @@ source and every target needs an `address`, a client certificate and key
 (`tls.client_cert_file`, `tls.client_key_file`), and optionally a cert
 auth mount path and role. Each entry in `prefixes` names a path, the KV
 version (1 or 2), the source and target mounts (default `secret`), and
-optionally `sync_interval` and `prune` (see below).
+optionally `sync_interval`, `always_write` and `prune` (see below).
 
 `sync_interval` (default `5m`, minimum `1s`), `log_level` (`debug`, `info`, `warn`,
 `error`) and `log_format` (`text`, `json`) are optional.
@@ -56,13 +56,42 @@ timer.
 
 ## Behavior notes
 
-- Prefixes are walked recursively on the source; every secret is written
-  to every target.
+- Prefixes are walked recursively on the source; every secret is copied
+  to every target, except that secrets already identical on a target are
+  not rewritten (see below).
 - Every pass logs in again with the client certificate before syncing,
   so expiring Vault tokens do not stall the daemon. If a target's login
   fails, that target is skipped for the pass and the error is reported.
 - By default, secrets deleted on the source are **not** deleted from the
   targets. Set `prune: true` on a prefix to change that.
+
+## Unchanged secrets
+
+Before writing, vsync reads the secret on the target and skips the write
+if the data is already identical. This matters on KV v2, where every
+write creates a new version (and replicates), so without it a daily sync
+adds a version to every secret on every target for no change. A secret
+that is changed on the source, differs on the target (including a
+removed or extra key), or is missing from the target is written. The
+comparison is on the data only, and works for KV v1 and v2.
+
+This needs permission to read the secret on the target. If a read
+fails, vsync logs one warning per target per pass and writes without
+comparing, so a target token that can only write still works, with the
+old rewrite-everything behavior.
+
+To force every secret to be rewritten on every pass, set
+`always_write: true` on the prefix:
+
+    prefixes:
+      - path: exports/app-a
+        kv_version: 2
+        always_write: true
+
+The per-prefix summary log line reports `writes` (secrets written, per
+target) and `skipped_unchanged` (per target) alongside `keys_synced`,
+which counts a secret as synced whether it was written or already
+matched.
 
 ## Pruning
 

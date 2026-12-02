@@ -27,6 +27,7 @@ type fakeVault struct {
 	failPuts map[string]bool                   // mount-relative path -> respond 500
 
 	failDeletes map[string]bool
+	puts        map[string]int // mount-relative path -> successful writes
 	srv         *httptest.Server
 }
 
@@ -39,6 +40,7 @@ func newFakeVault(t *testing.T, mount string, version int) *fakeVault {
 		failPuts: map[string]bool{},
 
 		failDeletes: map[string]bool{},
+		puts:        map[string]int{},
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.srv.Close)
@@ -144,10 +146,12 @@ func (f *fakeVault) handle(w http.ResponseWriter, r *http.Request) {
 		if f.version == 2 {
 			d, _ := in["data"].(map[string]interface{})
 			f.secrets[logical] = d
+			f.puts[logical]++
 			writeJSON(w, 200, map[string]interface{}{"data": map[string]interface{}{"version": 1}})
 			return
 		}
 		f.secrets[logical] = in
+		f.puts[logical]++
 		w.WriteHeader(204)
 	case http.MethodDelete:
 		if f.failDeletes[logical] {
@@ -477,5 +481,121 @@ func TestPruneDeleteFailureIsReportedAndOthersContinue(t *testing.T) {
 	}
 	if _, ok := snap["app/oldtree/a"]; ok {
 		t.Error("app/oldtree/a should still have been pruned")
+	}
+}
+
+func (f *fakeVault) putCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.puts {
+		n += c
+	}
+	return n
+}
+
+func skipCfg(version int, always bool) config.PrefixConfig {
+	return config.PrefixConfig{Path: "app", KVVersion: version, SourceMount: "kv", TargetMount: "kv", AlwaysWrite: always}
+}
+
+func TestUnchangedSecretsAreNotRewritten(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		version := version
+		t.Run(map[int]string{1: "v1", 2: "v2"}[version], func(t *testing.T) {
+			src := newFakeVault(t, "kv", version)
+			seed(src)
+			a := newFakeVault(t, "kv", version)
+			b := newFakeVault(t, "kv", version)
+			source, targets := src.client(t, "src"), []*Client{a.client(t, "a"), b.client(t, "b")}
+
+			var buf bytes.Buffer
+			if err := SyncPrefix(t.Context(), testLogger(&buf), source, targets, skipCfg(version, false)); err != nil {
+				t.Fatalf("first sync: %v", err)
+			}
+			if a.putCount() != 4 || b.putCount() != 4 {
+				t.Fatalf("first sync wrote %d/%d, want 4/4", a.putCount(), b.putCount())
+			}
+
+			// Nothing changed: the second pass must not write.
+			buf.Reset()
+			if err := SyncPrefix(t.Context(), testLogger(&buf), source, targets, skipCfg(version, false)); err != nil {
+				t.Fatalf("second sync: %v", err)
+			}
+			if a.putCount() != 4 || b.putCount() != 4 {
+				t.Errorf("second sync wrote again: %d/%d puts, want 4/4", a.putCount(), b.putCount())
+			}
+			if got := logField(t, &buf, "prefix sync complete", "writes"); got != float64(0) {
+				t.Errorf("writes = %v, want 0", got)
+			}
+			if got := logField(t, &buf, "prefix sync complete", "skipped_unchanged"); got != float64(8) {
+				t.Errorf("skipped_unchanged = %v, want 8", got)
+			}
+			if got := logField(t, &buf, "prefix sync complete", "keys_synced"); got != float64(4) {
+				t.Errorf("keys_synced = %v, want 4 (unchanged still counts as synced)", got)
+			}
+
+			// One source change, one drifted target, one removed key.
+			src.secrets["app/api"] = map[string]interface{}{"token": "rotated"}
+			a.secrets["app/db"] = map[string]interface{}{"user": "u", "pass": "p", "extra": "x"}
+			if err := SyncPrefix(t.Context(), testLogger(&buf), source, targets, skipCfg(version, false)); err != nil {
+				t.Fatalf("third sync: %v", err)
+			}
+			// api rewritten on both targets, db rewritten on a only.
+			if a.puts["app/api"] != 2 || b.puts["app/api"] != 2 {
+				t.Errorf("app/api puts a=%d b=%d, want 2/2", a.puts["app/api"], b.puts["app/api"])
+			}
+			if a.puts["app/db"] != 2 || b.puts["app/db"] != 1 {
+				t.Errorf("app/db puts a=%d b=%d, want 2/1", a.puts["app/db"], b.puts["app/db"])
+			}
+			if got := a.snapshot()["app/db"]; !reflect.DeepEqual(got, map[string]interface{}{"user": "u", "pass": "p"}) {
+				t.Errorf("drifted secret not restored: %v", got)
+			}
+		})
+	}
+}
+
+func TestAlwaysWriteRewritesEverything(t *testing.T) {
+	src := newFakeVault(t, "kv", 2)
+	seed(src)
+	tgt := newFakeVault(t, "kv", 2)
+	source, targets := src.client(t, "src"), []*Client{tgt.client(t, "t")}
+
+	for i := 0; i < 2; i++ {
+		if err := SyncPrefix(t.Context(), testLogger(&bytes.Buffer{}), source, targets, skipCfg(2, true)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := tgt.putCount(); got != 8 {
+		t.Errorf("puts = %d, want 8 (4 secrets x 2 passes)", got)
+	}
+}
+
+func TestUnreadableTargetFallsBackToWriting(t *testing.T) {
+	src := newFakeVault(t, "kv", 2)
+	seed(src)
+	tgt := newFakeVault(t, "kv", 2)
+
+	// The target token can write but not read.
+	inner := tgt.srv.Config.Handler
+	tgt.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Query().Get("list") != "true" {
+			writeJSON(w, 403, map[string]interface{}{"errors": []string{"permission denied"}})
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+
+	var buf bytes.Buffer
+	source, targets := src.client(t, "src"), []*Client{tgt.client(t, "t")}
+	for i := 0; i < 2; i++ {
+		if err := SyncPrefix(t.Context(), testLogger(&buf), source, targets, skipCfg(2, false)); err != nil {
+			t.Fatalf("pass %d: %v", i, err)
+		}
+	}
+	if got := tgt.putCount(); got != 8 {
+		t.Errorf("puts = %d, want 8: unreadable target must be written every pass", got)
+	}
+	if n := strings.Count(buf.String(), "cannot read target to compare"); n != 2 {
+		t.Errorf("warned %d times over 2 passes, want once per pass (2)", n)
 	}
 }

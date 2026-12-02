@@ -100,6 +100,11 @@ type PrefixConfig struct {
 	// prefix. Zero means inherit the top-level value.
 	SyncInterval time.Duration `yaml:"sync_interval"`
 
+	// AlwaysWrite disables skipping of unchanged secrets: every secret is
+	// written to every target on every pass. By default a secret whose
+	// data already matches the target is not rewritten.
+	AlwaysWrite bool `yaml:"always_write"`
+
 	// Prune deletes secrets under this prefix on each target that no
 	// longer exist on the source. Off by default; see the README.
 	Prune bool `yaml:"prune"`

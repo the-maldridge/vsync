@@ -17,10 +17,13 @@ using a YAML file.
 ensure the application can gracefully handle errors and provide useful logs for debugging.
 6. Run Modes: Run as a daemon that syncs each prefix every `sync_interval` (default; overridable per prefix), or with `-once` as a single pass that exits
 non-zero on failure, for cron or systemd timers.
-7. Pruning: Deletions on the source are not propagated by default. A per-prefix `prune: true` option deletes secrets
+7. Unchanged writes: A secret is not written to a target when the target already holds identical data, to avoid
+creating a new KV v2 version on every pass. A per-prefix `always_write: true` disables this, and a target that
+cannot be read falls back to writing.
+8. Pruning: Deletions on the source are not propagated by default. A per-prefix `prune: true` option deletes secrets
 under that prefix on each target that are absent from the source, with safety stops when the source listing is
 incomplete or empty.
-8. Non-goals: Nothing is synced from targets back to the source.
+9. Non-goals: Nothing is synced from targets back to the source.
 
 ### Impact (So What)
 

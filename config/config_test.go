@@ -352,3 +352,16 @@ func TestPrefixSyncIntervalInheritsDefaultGlobal(t *testing.T) {
 		t.Errorf("prefix interval = %s, want default 5m", got)
 	}
 }
+
+func TestAlwaysWriteParsedAndDefaultsOff(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalConfig+"  - path: other\n    kv_version: 1\n    always_write: true\n"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Prefixes[0].AlwaysWrite {
+		t.Error("always_write should default to false")
+	}
+	if !cfg.Prefixes[1].AlwaysWrite {
+		t.Error("always_write: true not parsed")
+	}
+}

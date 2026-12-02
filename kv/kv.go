@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 
 	"github.com/hashicorp/vault/api"
@@ -186,6 +187,19 @@ func SyncAll(ctx context.Context, logger *slog.Logger, source *Client, targets [
 	return errors.Join(errs...)
 }
 
+// unchanged reports whether the secret at path on the target already
+// holds exactly data. A missing secret is not an error, just a change.
+func unchanged(ctx context.Context, kv kvClient, path string, data map[string]interface{}) (bool, error) {
+	have, err := kv.get(ctx, path)
+	if errors.Is(err, api.ErrSecretNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return have != nil && reflect.DeepEqual(have, data), nil
+}
+
 // targetKV is a target Vault with its KV mount and version-specific client.
 type targetKV struct {
 	client *Client
@@ -268,7 +282,8 @@ func SyncPrefix(ctx context.Context, logger *slog.Logger, source *Client, target
 		errs = append(errs, listErr)
 	}
 
-	synced := 0
+	synced, writes, skipped := 0, 0, 0
+	readWarned := map[string]bool{}
 	for _, secretPath := range srcLeaves {
 		if ctx.Err() != nil {
 			break
@@ -286,10 +301,27 @@ func SyncPrefix(ctx context.Context, logger *slog.Logger, source *Client, target
 		}
 		ok := true
 		for _, t := range targetsKV {
+			if !prefix.AlwaysWrite {
+				same, err := unchanged(ctx, t.kv, secretPath, data)
+				if err != nil {
+					// Cannot read the target (e.g. no read permission):
+					// fall back to writing, and say so once per target.
+					if !readWarned[t.client.label] {
+						readWarned[t.client.label] = true
+						logger.Warn("cannot read target to compare; writing without comparing",
+							"target", t.client.label, "path", secretPath, "error", err)
+					}
+				} else if same {
+					skipped++
+					continue
+				}
+			}
 			if err := t.kv.put(ctx, secretPath, data); err != nil {
 				ok = false
 				errs = append(errs, fmt.Errorf("put %q on target %q: %w", secretPath, t.client.label, err))
+				continue
 			}
+			writes++
 		}
 		if ok {
 			synced++
@@ -310,6 +342,8 @@ func SyncPrefix(ctx context.Context, logger *slog.Logger, source *Client, target
 		"kv_version", prefix.KVVersion,
 		"source", source.label,
 		"keys_synced", synced,
+		"writes", writes,
+		"skipped_unchanged", skipped,
 		"keys_pruned", pruned,
 		"errors", len(errs),
 	)
