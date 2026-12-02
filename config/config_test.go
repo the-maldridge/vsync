@@ -167,6 +167,27 @@ func TestValidate(t *testing.T) {
 			wantErr: "sync_interval must be positive",
 		},
 		{
+			name: "sync interval below minimum",
+			mutate: func(c *Config) {
+				c.SyncInterval = time.Millisecond
+			},
+			wantErr: "sync_interval must be at least 1s",
+		},
+		{
+			name: "negative prefix sync interval",
+			mutate: func(c *Config) {
+				c.Prefixes[0].SyncInterval = -time.Minute
+			},
+			wantErr: "prefixes[0].sync_interval must be positive",
+		},
+		{
+			name: "prefix sync interval below minimum",
+			mutate: func(c *Config) {
+				c.Prefixes[0].SyncInterval = 500 * time.Millisecond
+			},
+			wantErr: "prefixes[0].sync_interval must be at least 1s",
+		},
+		{
 			name: "bad kv version",
 			mutate: func(c *Config) {
 				c.Prefixes[0].KVVersion = 3
@@ -305,5 +326,29 @@ func TestPruneParsedAndDefaultsOff(t *testing.T) {
 	}
 	if !cfg.Prefixes[1].Prune {
 		t.Error("prune: true not parsed")
+	}
+}
+
+func TestPrefixSyncIntervalInheritsAndOverrides(t *testing.T) {
+	cfg, err := Load(writeConfig(t, "sync_interval: 10m\n"+minimalConfig+
+		"  - path: fast\n    kv_version: 1\n    sync_interval: 30s\n"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Prefixes[0].SyncInterval; got != 10*time.Minute {
+		t.Errorf("prefix without override = %s, want inherited 10m", got)
+	}
+	if got := cfg.Prefixes[1].SyncInterval; got != 30*time.Second {
+		t.Errorf("prefix with override = %s, want 30s", got)
+	}
+}
+
+func TestPrefixSyncIntervalInheritsDefaultGlobal(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalConfig))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Prefixes[0].SyncInterval; got != 5*time.Minute {
+		t.Errorf("prefix interval = %s, want default 5m", got)
 	}
 }

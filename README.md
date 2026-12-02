@@ -16,22 +16,41 @@ source and every target needs an `address`, a client certificate and key
 (`tls.client_cert_file`, `tls.client_key_file`), and optionally a cert
 auth mount path and role. Each entry in `prefixes` names a path, the KV
 version (1 or 2), the source and target mounts (default `secret`), and
-optionally `prune` (see below).
+optionally `sync_interval` and `prune` (see below).
 
-`sync_interval` (default `5m`), `log_level` (`debug`, `info`, `warn`,
+`sync_interval` (default `5m`, minimum `1s`), `log_level` (`debug`, `info`, `warn`,
 `error`) and `log_format` (`text`, `json`) are optional.
 
 ## Run
 
     ./vsync -c config.yaml
 
-Runs a sync immediately, then repeats every `sync_interval` until it
-receives SIGINT or SIGTERM. Sync failures are logged and do not stop the
-daemon.
+Syncs every prefix immediately, then repeats each prefix on its own
+interval until it receives SIGINT or SIGTERM. Sync failures are logged
+and do not stop the daemon.
+
+### Per-prefix intervals
+
+The top-level `sync_interval` is the default for every prefix. A prefix
+can override it:
+
+    sync_interval: 10m
+    prefixes:
+      - path: exports/app-a
+        kv_version: 2
+        sync_interval: 30s      # this prefix every 30s
+      - path: legacy/creds
+        kv_version: 1           # inherits 10m
+
+Prefixes due at the same moment are synced together; passes never
+overlap, so a slow prefix delays the others rather than running in
+parallel with them. If a pass overruns an interval, the missed runs are
+skipped, not queued. Tokens are refreshed at the start of each pass that
+has something due.
 
     ./vsync -c config.yaml -once
 
-Runs a single sync pass and exits: status 0 if everything synced, 1 if
+Runs a single sync pass over every prefix, ignoring intervals, and exits: status 0 if everything synced, 1 if
 startup or any prefix or target failed. Use this from cron or a systemd
 timer.
 

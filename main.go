@@ -7,11 +7,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/the-maldridge/vsync/auth"
 	"github.com/the-maldridge/vsync/config"
@@ -72,7 +70,7 @@ func run() error {
 	// auth tokens expire, so a login at startup alone would leave every
 	// later pass failing with permission denied. Passes that start
 	// right after startup log in twice, which is harmless.
-	syncOnce := func() error {
+	syncDue := func(due []config.PrefixConfig) error {
 		if err := auth.Login(ctx, source, cfg.Source); err != nil {
 			return fmt.Errorf("refresh source token: %w", err)
 		}
@@ -86,40 +84,18 @@ func run() error {
 			}
 			live = append(live, t.client)
 		}
-		if err := kv.SyncAll(ctx, logger, sourceClient, live, cfg.Prefixes); err != nil {
+		if err := kv.SyncAll(ctx, logger, sourceClient, live, due); err != nil {
 			errs = append(errs, err)
 		}
 		return errors.Join(errs...)
 	}
 
 	if once {
-		if err := syncOnce(); err != nil {
+		// One-shot mode syncs every prefix and ignores intervals.
+		if err := syncDue(cfg.Prefixes); err != nil {
 			return fmt.Errorf("sync failed: %w", err)
 		}
 		return nil
 	}
-	return runLoop(ctx, logger, cfg.SyncInterval, syncOnce)
-}
-
-// runLoop runs fn immediately and then every interval until ctx is
-// cancelled. Errors from fn are logged and do not stop the loop.
-func runLoop(ctx context.Context, logger *slog.Logger, interval time.Duration, fn func() error) error {
-	if err := fn(); err != nil {
-		logger.Error("initial sync failed", "error", err)
-	}
-
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			logger.Info("shutting down")
-			return nil
-		case <-ticker.C:
-			if err := fn(); err != nil {
-				logger.Error("sync failed", "error", err)
-			}
-		}
-	}
+	return runSchedule(ctx, logger, realClock, cfg.Prefixes, syncDue)
 }

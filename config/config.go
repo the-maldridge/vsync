@@ -11,9 +11,14 @@ import (
 	"github.com/goccy/go-yaml"
 )
 
+// MinSyncInterval is the shortest allowed sync interval, global or
+// per prefix, so a typo cannot hammer Vault.
+const MinSyncInterval = time.Second
+
 // Config is the top-level vsync configuration.
 type Config struct {
-	// SyncInterval is how often a full synchronization pass runs.
+	// SyncInterval is how often each prefix is synchronized, unless the
+	// prefix sets its own sync_interval.
 	SyncInterval time.Duration `yaml:"sync_interval"`
 
 	// Source is the source Vault cluster to read from.
@@ -91,6 +96,10 @@ type PrefixConfig struct {
 	// TargetMount is the KV mount on the target Vault (defaults to "secret").
 	TargetMount string `yaml:"target_mount"`
 
+	// SyncInterval overrides the top-level sync_interval for this
+	// prefix. Zero means inherit the top-level value.
+	SyncInterval time.Duration `yaml:"sync_interval"`
+
 	// Prune deletes secrets under this prefix on each target that no
 	// longer exist on the source. Off by default; see the README.
 	Prune bool `yaml:"prune"`
@@ -129,6 +138,9 @@ func (c *Config) applyDefaults() {
 	c.Source.applyDefaults()
 	for i := range c.Prefixes {
 		c.Prefixes[i].applyDefaults()
+		if c.Prefixes[i].SyncInterval == 0 {
+			c.Prefixes[i].SyncInterval = c.SyncInterval
+		}
 	}
 }
 
@@ -162,6 +174,8 @@ func (c *Config) Validate() error {
 	}
 	if c.SyncInterval <= 0 {
 		errs = append(errs, errors.New("sync_interval must be positive"))
+	} else if c.SyncInterval < MinSyncInterval {
+		errs = append(errs, fmt.Errorf("sync_interval must be at least %s", MinSyncInterval))
 	}
 
 	if err := c.Source.validateVault("source"); err != nil {
@@ -202,6 +216,12 @@ func (p PrefixConfig) validatePrefix(label string) error {
 	}
 	if p.KVVersion != 1 && p.KVVersion != 2 {
 		errs = append(errs, fmt.Errorf("%s.kv_version must be 1 or 2, got %d", label, p.KVVersion))
+	}
+	// Zero means inherit the top-level interval.
+	if p.SyncInterval < 0 {
+		errs = append(errs, fmt.Errorf("%s.sync_interval must be positive", label))
+	} else if p.SyncInterval > 0 && p.SyncInterval < MinSyncInterval {
+		errs = append(errs, fmt.Errorf("%s.sync_interval must be at least %s", label, MinSyncInterval))
 	}
 	if p.Prune && strings.Trim(p.Path, "/ ") == "" {
 		// An empty root would make prune walk the entire target mount.

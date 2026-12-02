@@ -1,3 +1,4 @@
+# Default interval for every prefix (minimum 1s); a prefix may override it.
 sync_interval: 5m
 log_level: info
 log_format: text
@@ -39,6 +40,7 @@ prefixes:
     kv_version: 2
     source_mount: secret
     target_mount: secret
+    # sync_interval: 30s
     # Delete secrets under this prefix on the targets that are not on the
     # source. Permanent (all KV v2 versions); off by default. See README.
     # prune: true
