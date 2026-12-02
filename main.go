@@ -6,6 +6,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -26,8 +27,10 @@ func main() {
 
 func run() error {
 	var configPath string
+	var once bool
 	flag.StringVar(&configPath, "c", "config.yaml", "path to the YAML configuration file")
 	flag.StringVar(&configPath, "config", "config.yaml", "path to the YAML configuration file (alias of -c)")
+	flag.BoolVar(&once, "once", false, "run a single sync pass and exit non-zero if it fails")
 	flag.Parse()
 
 	cfg, err := config.Load(configPath)
@@ -60,11 +63,27 @@ func run() error {
 		targets = append(targets, kv.NewVaultClient(client, label(t)))
 	}
 
-	if err := kv.SyncAll(ctx, logger, sourceClient, targets, cfg.Prefixes); err != nil {
+	syncOnce := func() error {
+		return kv.SyncAll(ctx, logger, sourceClient, targets, cfg.Prefixes)
+	}
+
+	if once {
+		if err := syncOnce(); err != nil {
+			return fmt.Errorf("sync failed: %w", err)
+		}
+		return nil
+	}
+	return runLoop(ctx, logger, cfg.SyncInterval, syncOnce)
+}
+
+// runLoop runs fn immediately and then every interval until ctx is
+// cancelled. Errors from fn are logged and do not stop the loop.
+func runLoop(ctx context.Context, logger *slog.Logger, interval time.Duration, fn func() error) error {
+	if err := fn(); err != nil {
 		logger.Error("initial sync failed", "error", err)
 	}
 
-	ticker := time.NewTicker(cfg.SyncInterval)
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {
@@ -73,7 +92,7 @@ func run() error {
 			logger.Info("shutting down")
 			return nil
 		case <-ticker.C:
-			if err := kv.SyncAll(ctx, logger, sourceClient, targets, cfg.Prefixes); err != nil {
+			if err := fn(); err != nil {
 				logger.Error("sync failed", "error", err)
 			}
 		}

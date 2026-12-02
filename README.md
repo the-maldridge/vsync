@@ -25,7 +25,14 @@ version (1 or 2) and the source and target mounts (default `secret`).
     ./vsync -c config.yaml
 
 Runs a sync immediately, then repeats every `sync_interval` until it
-receives SIGINT or SIGTERM.
+receives SIGINT or SIGTERM. Sync failures are logged and do not stop the
+daemon.
+
+    ./vsync -c config.yaml -once
+
+Runs a single sync pass and exits: status 0 if everything synced, 1 if
+startup or any prefix or target failed. Use this from cron or a systemd
+timer.
 
 ## Behavior notes
 
