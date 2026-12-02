@@ -1,0 +1,45 @@
+sync_interval: 5m
+log_level: info
+log_format: text
+
+source:
+  name: source-vault
+  address: https://source.example.com:8200
+  tls:
+    ca_file: /etc/vsync/source-ca.pem
+    client_cert_file: /etc/vsync/source-client.pem
+    client_key_file: /etc/vsync/source-client-key.pem
+    # ca_path: /etc/vsync
+    # tls_server_name: source.example.com
+    # insecure: false
+  cert:
+    mount_path: cert
+    # role: vsync-source
+
+targets:
+  - name: replica-a
+    address: https://replica-a.example.com:8200
+    tls:
+      ca_file: /etc/vsync/replica-a-ca.pem
+      client_cert_file: /etc/vsync/replica-a-client.pem
+      client_key_file: /etc/vsync/replica-a-client-key.pem
+    cert:
+      mount_path: cert
+  - name: replica-b
+    address: https://replica-b.example.com:8200
+    tls:
+      ca_file: /etc/vsync/replica-b-ca.pem
+      client_cert_file: /etc/vsync/replica-b-client.pem
+      client_key_file: /etc/vsync/replica-b-client-key.pem
+    cert:
+      mount_path: cert
+
+prefixes:
+  - path: exports/app-a
+    kv_version: 2
+    source_mount: secret
+    target_mount: secret
+  - path: legacy/creds
+    kv_version: 1
+    source_mount: kv
+    target_mount: kv
