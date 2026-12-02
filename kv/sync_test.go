@@ -25,7 +25,9 @@ type fakeVault struct {
 	mount    string
 	secrets  map[string]map[string]interface{} // mount-relative path -> data
 	failPuts map[string]bool                   // mount-relative path -> respond 500
-	srv      *httptest.Server
+
+	failDeletes map[string]bool
+	srv         *httptest.Server
 }
 
 func newFakeVault(t *testing.T, mount string, version int) *fakeVault {
@@ -35,6 +37,8 @@ func newFakeVault(t *testing.T, mount string, version int) *fakeVault {
 		mount:    mount,
 		secrets:  map[string]map[string]interface{}{},
 		failPuts: map[string]bool{},
+
+		failDeletes: map[string]bool{},
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.srv.Close)
@@ -144,6 +148,13 @@ func (f *fakeVault) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.secrets[logical] = in
+		w.WriteHeader(204)
+	case http.MethodDelete:
+		if f.failDeletes[logical] {
+			writeJSON(w, 500, map[string]interface{}{"errors": []string{"boom"}})
+			return
+		}
+		delete(f.secrets, logical)
 		w.WriteHeader(204)
 	default:
 		w.WriteHeader(405)
@@ -301,5 +312,170 @@ func TestSyncAllJoinsPrefixErrors(t *testing.T) {
 	}
 	if n := len(tgt.snapshot()); n != 4 {
 		t.Errorf("valid prefix should still sync; target has %d secrets, want 4", n)
+	}
+}
+
+func seedExtras(f *fakeVault) {
+	f.secrets["app/stale"] = map[string]interface{}{"old": "1"}
+	f.secrets["app/nested/deep/gone"] = map[string]interface{}{"old": "2"}
+	f.secrets["app/oldtree/a"] = map[string]interface{}{"old": "3"}
+	f.secrets["elsewhere/keep"] = map[string]interface{}{"mine": "yes"} // outside the prefix
+}
+
+func pruneCfg(version int, prune bool) config.PrefixConfig {
+	return config.PrefixConfig{Path: "app", KVVersion: version, SourceMount: "kv", TargetMount: "kv", Prune: prune}
+}
+
+func TestPruneRemovesSecretsAbsentFromSource(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		version := version
+		t.Run(map[int]string{1: "v1", 2: "v2"}[version], func(t *testing.T) {
+			src := newFakeVault(t, "kv", version)
+			seed(src)
+			a := newFakeVault(t, "kv", version)
+			b := newFakeVault(t, "kv", version)
+			seedExtras(a)
+			seedExtras(b)
+
+			var buf bytes.Buffer
+			err := SyncPrefix(t.Context(), testLogger(&buf), src.client(t, "src"),
+				[]*Client{a.client(t, "a"), b.client(t, "b")}, pruneCfg(version, true))
+			if err != nil {
+				t.Fatalf("SyncPrefix: %v", err)
+			}
+
+			want := map[string]map[string]interface{}{
+				"app/db":               {"user": "u", "pass": "p"},
+				"app/api":              {"token": "t"},
+				"app/nested/deep/leaf": {"k": "v"},
+				"app/nested/other":     {"x": "y"},
+				"elsewhere/keep":       {"mine": "yes"},
+			}
+			for name, tgt := range map[string]*fakeVault{"a": a, "b": b} {
+				if got := tgt.snapshot(); !reflect.DeepEqual(got, want) {
+					t.Errorf("target %s = %v, want %v", name, got, want)
+				}
+			}
+			// Three stale secrets on each of two targets.
+			if got := logField(t, &buf, "prefix sync complete", "keys_pruned"); got != float64(6) {
+				t.Errorf("keys_pruned = %v, want 6", got)
+			}
+		})
+	}
+}
+
+func TestPruneOffLeavesExtras(t *testing.T) {
+	src := newFakeVault(t, "kv", 2)
+	seed(src)
+	tgt := newFakeVault(t, "kv", 2)
+	seedExtras(tgt)
+
+	if err := SyncPrefix(t.Context(), testLogger(&bytes.Buffer{}), src.client(t, "src"),
+		[]*Client{tgt.client(t, "t")}, pruneCfg(2, false)); err != nil {
+		t.Fatalf("SyncPrefix: %v", err)
+	}
+	for _, p := range []string{"app/stale", "app/nested/deep/gone", "app/oldtree/a"} {
+		if _, ok := tgt.snapshot()[p]; !ok {
+			t.Errorf("%s was deleted with prune off", p)
+		}
+	}
+}
+
+func TestPruneSkippedWhenSourceListingFails(t *testing.T) {
+	src := newFakeVault(t, "kv", 2)
+	seed(src)
+	tgt := newFakeVault(t, "kv", 2)
+	seedExtras(tgt)
+
+	// Listing one subdirectory on the source fails, so the source view
+	// is incomplete and nothing may be deleted on the target.
+	inner := src.srv.Config.Handler
+	src.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/metadata/app/nested") {
+			writeJSON(w, 500, map[string]interface{}{"errors": []string{"boom"}})
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+
+	var buf bytes.Buffer
+	err := SyncPrefix(t.Context(), testLogger(&buf), src.client(t, "src"),
+		[]*Client{tgt.client(t, "t")}, pruneCfg(2, true))
+	if err == nil {
+		t.Fatal("want the listing error reported")
+	}
+	if n := len(tgt.snapshot()); n < 4 {
+		t.Errorf("target lost secrets (%d left) despite incomplete source listing", n)
+	}
+	if _, ok := tgt.snapshot()["app/stale"]; !ok {
+		t.Error("app/stale was pruned despite incomplete source listing")
+	}
+	if got := logField(t, &buf, "prefix sync complete", "keys_pruned"); got != float64(0) {
+		t.Errorf("keys_pruned = %v, want 0", got)
+	}
+}
+
+func TestPruneRefusesToEmptyTargetsWhenSourceIsEmpty(t *testing.T) {
+	src := newFakeVault(t, "kv", 2) // nothing under app/
+	tgt := newFakeVault(t, "kv", 2)
+	seedExtras(tgt)
+
+	if err := SyncPrefix(t.Context(), testLogger(&bytes.Buffer{}), src.client(t, "src"),
+		[]*Client{tgt.client(t, "t")}, pruneCfg(2, true)); err != nil {
+		t.Fatalf("SyncPrefix: %v", err)
+	}
+	if n := len(tgt.snapshot()); n != 4 {
+		t.Errorf("target has %d secrets, want all 4 untouched", n)
+	}
+}
+
+func TestPruneKeepsSecretsThatAreListedButUnreadable(t *testing.T) {
+	src := newFakeVault(t, "kv", 2)
+	seed(src)
+	tgt := newFakeVault(t, "kv", 2)
+	seedExtras(tgt)
+	tgt.secrets["app/db"] = map[string]interface{}{"user": "old"}
+
+	// app/db is listed on the source but its data read 404s (deleted
+	// latest version). It still exists there, so prune must not remove it.
+	inner := src.srv.Config.Handler
+	src.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/data/app/db") {
+			writeJSON(w, 404, map[string]interface{}{"errors": []string{}})
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+
+	if err := SyncPrefix(t.Context(), testLogger(&bytes.Buffer{}), src.client(t, "src"),
+		[]*Client{tgt.client(t, "t")}, pruneCfg(2, true)); err != nil {
+		t.Fatalf("SyncPrefix: %v", err)
+	}
+	if _, ok := tgt.snapshot()["app/db"]; !ok {
+		t.Error("app/db pruned although it is still listed on the source")
+	}
+	if _, ok := tgt.snapshot()["app/stale"]; ok {
+		t.Error("app/stale should have been pruned")
+	}
+}
+
+func TestPruneDeleteFailureIsReportedAndOthersContinue(t *testing.T) {
+	src := newFakeVault(t, "kv", 1)
+	seed(src)
+	tgt := newFakeVault(t, "kv", 1)
+	seedExtras(tgt)
+	tgt.failDeletes["app/stale"] = true
+
+	err := SyncPrefix(t.Context(), testLogger(&bytes.Buffer{}), src.client(t, "src"),
+		[]*Client{tgt.client(t, "t")}, pruneCfg(1, true))
+	if err == nil || !strings.Contains(err.Error(), `delete "app/stale" on target "t"`) {
+		t.Fatalf("error = %v, want delete failure for app/stale", err)
+	}
+	snap := tgt.snapshot()
+	if _, ok := snap["app/stale"]; !ok {
+		t.Error("app/stale should remain after failed delete")
+	}
+	if _, ok := snap["app/oldtree/a"]; ok {
+		t.Error("app/oldtree/a should still have been pruned")
 	}
 }

@@ -36,6 +36,9 @@ func (v *Client) Label() string { return v.label }
 type kvClient interface {
 	get(ctx context.Context, path string) (map[string]interface{}, error)
 	put(ctx context.Context, path string, data map[string]interface{}) error
+	// remove permanently deletes a secret. For KV v2 this removes the
+	// metadata and every version, so the key disappears from listings.
+	remove(ctx context.Context, path string) error
 }
 
 // v1kv adapts *api.KVv1 to kvClient.
@@ -58,6 +61,10 @@ func (k *v1kv) put(ctx context.Context, path string, data map[string]interface{}
 	return k.kv.Put(ctx, path, data)
 }
 
+func (k *v1kv) remove(ctx context.Context, path string) error {
+	return k.kv.Delete(ctx, path)
+}
+
 // v2kv adapts *api.KVv2 to kvClient.
 type v2kv struct {
 	kv *api.KVv2
@@ -77,6 +84,10 @@ func (k *v2kv) get(ctx context.Context, path string) (map[string]interface{}, er
 func (k *v2kv) put(ctx context.Context, path string, data map[string]interface{}) error {
 	_, err := k.kv.Put(ctx, path, data)
 	return err
+}
+
+func (k *v2kv) remove(ctx context.Context, path string) error {
+	return k.kv.DeleteMetadata(ctx, path)
 }
 
 // kvFor returns a kvClient for the given mount and KV version, erroring
@@ -175,10 +186,56 @@ func SyncAll(ctx context.Context, logger *slog.Logger, source *Client, targets [
 	return errors.Join(errs...)
 }
 
+// targetKV is a target Vault with its KV mount and version-specific client.
+type targetKV struct {
+	client *Client
+	mount  string
+	kv     kvClient
+}
+
+// listLeaves recursively lists every secret path (relative to the mount)
+// under root. A 404 on a directory is treated as empty. Listing errors
+// are joined and returned alongside whatever was found, so callers must
+// not treat the result as complete when err is non-nil.
+func listLeaves(ctx context.Context, logger *slog.Logger, c *Client, mount, root string, kvVersion int) ([]string, error) {
+	listRoot := listPath(mount, root, kvVersion)
+	var leaves []string
+	var errs []error
+
+	var walk func(sub string)
+	walk = func(sub string) {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			return
+		}
+		absList := JoinPath(listRoot, sub)
+		secret, err := c.client.Logical().ListWithContext(ctx, absList)
+		if err != nil {
+			if isNotFound(err) {
+				logger.Debug("listing prefix", "vault", c.label, "list_path", absList, "error", "not found; treating as empty")
+				return
+			}
+			errs = append(errs, fmt.Errorf("list %q on %q: %w", absList, c.label, err))
+			return
+		}
+		names, subdirs := parseListResult(secret)
+		for _, n := range names {
+			leaves = append(leaves, leafPath(root, JoinPath(sub, n)))
+		}
+		for _, dir := range subdirs {
+			walk(JoinPath(sub, dir))
+		}
+	}
+	walk("")
+	return leaves, errors.Join(errs...)
+}
+
 // SyncPrefix syncs a single KV prefix from the source Vault to all
 // targets. The prefix is enumerated recursively on the source; each
-// leaf secret is written to every target. Per-leaf and per-target
-// errors are collected and returned joined.
+// leaf secret is written to every target. If prefix.Prune is set,
+// secrets under the prefix on a target that are absent from the source
+// are then deleted from that target. Per-leaf and per-target errors are
+// collected and returned joined.
 func SyncPrefix(ctx context.Context, logger *slog.Logger, source *Client, targets []*Client, prefix config.PrefixConfig) error {
 	mount := prefix.SourceMount
 	if mount == "" {
@@ -190,10 +247,6 @@ func SyncPrefix(ctx context.Context, logger *slog.Logger, source *Client, target
 	}
 
 	// Pre-build target KV clients so configuration errors surface early.
-	type targetKV struct {
-		label string
-		kv    kvClient
-	}
 	targetsKV := make([]targetKV, 0, len(targets))
 	for _, t := range targets {
 		targetMount := prefix.TargetMount
@@ -204,72 +257,108 @@ func SyncPrefix(ctx context.Context, logger *slog.Logger, source *Client, target
 		if err != nil {
 			return fmt.Errorf("target %q: %w", t.label, err)
 		}
-		targetsKV = append(targetsKV, targetKV{label: t.label, kv: tkv})
+		targetsKV = append(targetsKV, targetKV{client: t, mount: targetMount, kv: tkv})
 	}
 
 	root := NormalizePath(prefix.Path)
-	listRoot := listPath(mount, root, prefix.KVVersion)
-
-	synced := 0
 	var errs []error
 
-	var walk func(sub string)
-	walk = func(sub string) {
-		if ctx.Err() != nil {
-			return
-		}
-		absList := JoinPath(listRoot, sub)
-		secret, err := source.client.Logical().ListWithContext(ctx, absList)
-		if err != nil {
-			if isNotFound(err) {
-				logger.Debug("listing prefix", "vault", source.label, "list_path", absList, "error", "not found; treating as empty")
-				return
-			}
-			errs = append(errs, fmt.Errorf("list %q on source %q: %w", absList, source.label, err))
-			return
-		}
+	srcLeaves, listErr := listLeaves(ctx, logger, source, mount, root, prefix.KVVersion)
+	if listErr != nil {
+		errs = append(errs, listErr)
+	}
 
-		leaves, subdirs := parseListResult(secret)
-		for _, leaf := range leaves {
-			if ctx.Err() != nil {
-				return
-			}
-			secretPath := leafPath(root, JoinPath(sub, leaf))
-			data, err := srcKV.get(ctx, secretPath)
-			if errors.Is(err, api.ErrSecretNotFound) || (err == nil && data == nil) {
-				// Listed but unreadable, e.g. a KV v2 secret whose
-				// latest version is deleted. Nothing to copy.
-				logger.Debug("skipping secret with no data", "vault", source.label, "path", secretPath)
-				continue
-			}
-			if err != nil {
-				errs = append(errs, fmt.Errorf("get %q on source %q: %w", secretPath, source.label, err))
-				continue
-			}
-			ok := true
-			for _, t := range targetsKV {
-				if err := t.kv.put(ctx, secretPath, data); err != nil {
-					ok = false
-					errs = append(errs, fmt.Errorf("put %q on target %q: %w", secretPath, t.label, err))
-				}
-			}
-			if ok {
-				synced++
+	synced := 0
+	for _, secretPath := range srcLeaves {
+		if ctx.Err() != nil {
+			break
+		}
+		data, err := srcKV.get(ctx, secretPath)
+		if errors.Is(err, api.ErrSecretNotFound) || (err == nil && data == nil) {
+			// Listed but unreadable, e.g. a KV v2 secret whose
+			// latest version is deleted. Nothing to copy.
+			logger.Debug("skipping secret with no data", "vault", source.label, "path", secretPath)
+			continue
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("get %q on source %q: %w", secretPath, source.label, err))
+			continue
+		}
+		ok := true
+		for _, t := range targetsKV {
+			if err := t.kv.put(ctx, secretPath, data); err != nil {
+				ok = false
+				errs = append(errs, fmt.Errorf("put %q on target %q: %w", secretPath, t.client.label, err))
 			}
 		}
-		for _, dir := range subdirs {
-			walk(JoinPath(sub, dir))
+		if ok {
+			synced++
 		}
 	}
 
-	walk("")
+	pruned := 0
+	if prefix.Prune {
+		n, err := prunePrefix(ctx, logger, prefix, root, srcLeaves, listErr, targetsKV)
+		pruned = n
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
 
 	logger.Info("prefix sync complete",
 		"prefix", prefix.Path,
 		"kv_version", prefix.KVVersion,
 		"source", source.label,
 		"keys_synced", synced,
+		"keys_pruned", pruned,
 		"errors", len(errs),
 	)
 	return errors.Join(errs...)
+}
+
+// prunePrefix deletes, on each target, every secret under root that is
+// not in srcLeaves. It refuses to prune at all when the source listing
+// was incomplete or empty, since either would turn a source-side
+// problem into mass deletion on every target. A target whose own
+// listing is incomplete is skipped for the same reason.
+func prunePrefix(ctx context.Context, logger *slog.Logger, prefix config.PrefixConfig, root string, srcLeaves []string, srcListErr error, targets []targetKV) (int, error) {
+	if srcListErr != nil {
+		logger.Warn("prune skipped: source listing was incomplete", "prefix", prefix.Path)
+		return 0, nil
+	}
+	if len(srcLeaves) == 0 {
+		logger.Warn("prune skipped: source prefix has no secrets; refusing to empty the targets", "prefix", prefix.Path)
+		return 0, nil
+	}
+	want := make(map[string]struct{}, len(srcLeaves))
+	for _, p := range srcLeaves {
+		want[p] = struct{}{}
+	}
+
+	pruned := 0
+	var errs []error
+	for _, t := range targets {
+		label := t.client.label
+		have, err := listLeaves(ctx, logger, t.client, t.mount, root, prefix.KVVersion)
+		if err != nil {
+			logger.Warn("prune skipped for target: its listing was incomplete", "prefix", prefix.Path, "target", label)
+			errs = append(errs, fmt.Errorf("prune on target %q: %w", label, err))
+			continue
+		}
+		for _, p := range have {
+			if ctx.Err() != nil {
+				return pruned, errors.Join(append(errs, ctx.Err())...)
+			}
+			if _, keep := want[p]; keep {
+				continue
+			}
+			if err := t.kv.remove(ctx, p); err != nil {
+				errs = append(errs, fmt.Errorf("delete %q on target %q: %w", p, label, err))
+				continue
+			}
+			logger.Info("pruned secret absent from source", "target", label, "path", p)
+			pruned++
+		}
+	}
+	return pruned, errors.Join(errs...)
 }

@@ -194,6 +194,14 @@ func TestValidate(t *testing.T) {
 			},
 			wantErr: "prefixes[0].path is required",
 		},
+		{
+			name: "prune with root path",
+			mutate: func(c *Config) {
+				c.Prefixes[0].Path = "/"
+				c.Prefixes[0].Prune = true
+			},
+			wantErr: "prefixes[0].prune requires a non-empty path",
+		},
 	}
 
 	for _, tt := range tests {
@@ -285,4 +293,17 @@ func indexOf(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+func TestPruneParsedAndDefaultsOff(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalConfig+"  - path: other\n    kv_version: 1\n    prune: true\n"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Prefixes[0].Prune {
+		t.Error("prune should default to false")
+	}
+	if !cfg.Prefixes[1].Prune {
+		t.Error("prune: true not parsed")
+	}
 }

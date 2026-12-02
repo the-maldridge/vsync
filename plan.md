@@ -17,8 +17,10 @@ using a YAML file.
 ensure the application can gracefully handle errors and provide useful logs for debugging.
 6. Run Modes: Run as a daemon that syncs every `sync_interval` (default), or with `-once` as a single pass that exits
 non-zero on failure, for cron or systemd timers.
-7. Non-goals: Deletions on the source are not propagated to targets, and nothing is synced from targets back to the
-source.
+7. Pruning: Deletions on the source are not propagated by default. A per-prefix `prune: true` option deletes secrets
+under that prefix on each target that are absent from the source, with safety stops when the source listing is
+incomplete or empty.
+8. Non-goals: Nothing is synced from targets back to the source.
 
 ### Impact (So What)
 

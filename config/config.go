@@ -90,6 +90,10 @@ type PrefixConfig struct {
 
 	// TargetMount is the KV mount on the target Vault (defaults to "secret").
 	TargetMount string `yaml:"target_mount"`
+
+	// Prune deletes secrets under this prefix on each target that no
+	// longer exist on the source. Off by default; see the README.
+	Prune bool `yaml:"prune"`
 }
 
 // Load reads and parses the YAML configuration at path.
@@ -198,6 +202,10 @@ func (p PrefixConfig) validatePrefix(label string) error {
 	}
 	if p.KVVersion != 1 && p.KVVersion != 2 {
 		errs = append(errs, fmt.Errorf("%s.kv_version must be 1 or 2, got %d", label, p.KVVersion))
+	}
+	if p.Prune && strings.Trim(p.Path, "/ ") == "" {
+		// An empty root would make prune walk the entire target mount.
+		errs = append(errs, fmt.Errorf("%s.prune requires a non-empty path", label))
 	}
 	return errors.Join(errs...)
 }

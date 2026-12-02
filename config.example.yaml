@@ -39,6 +39,9 @@ prefixes:
     kv_version: 2
     source_mount: secret
     target_mount: secret
+    # Delete secrets under this prefix on the targets that are not on the
+    # source. Permanent (all KV v2 versions); off by default. See README.
+    # prune: true
   - path: legacy/creds
     kv_version: 1
     source_mount: kv

@@ -15,7 +15,8 @@ Copy `config.example.yaml` to `config.yaml` and edit it. Each of the
 source and every target needs an `address`, a client certificate and key
 (`tls.client_cert_file`, `tls.client_key_file`), and optionally a cert
 auth mount path and role. Each entry in `prefixes` names a path, the KV
-version (1 or 2) and the source and target mounts (default `secret`).
+version (1 or 2), the source and target mounts (default `secret`), and
+optionally `prune` (see below).
 
 `sync_interval` (default `5m`), `log_level` (`debug`, `info`, `warn`,
 `error`) and `log_format` (`text`, `json`) are optional.
@@ -41,4 +42,43 @@ timer.
 - Every pass logs in again with the client certificate before syncing,
   so expiring Vault tokens do not stall the daemon. If a target's login
   fails, that target is skipped for the pass and the error is reported.
-- Secrets deleted on the source are not deleted from the targets.
+- By default, secrets deleted on the source are **not** deleted from the
+  targets. Set `prune: true` on a prefix to change that.
+
+## Pruning
+
+With `prune: true` on a prefix, after copying, vsync lists that prefix
+on each target and deletes every secret that is not on the source, so
+the target ends up an exact mirror of the source under that prefix.
+
+    prefixes:
+      - path: exports/app-a
+        kv_version: 2
+        prune: true
+
+Things to know before enabling it:
+
+- **Deletion is permanent.** On KV v2 it removes the secret's metadata
+  and all of its versions, not just the latest version. On KV v1 it
+  deletes the secret. Anything written directly to a target under a
+  pruned prefix is deleted on the next pass, so give each target prefix
+  a single writer: vsync.
+- **Scope is the prefix only.** Nothing outside `path` is touched, and
+  `path` must not be empty or `/` when `prune` is set.
+- **Safety stops.** Prune is skipped for a prefix, with a warning in the
+  log, when the source listing had any error (a partial view would look
+  like mass deletion) or when the source prefix contains no secrets at
+  all (so a wrong path or an outage cannot empty the targets). If this
+  stops you from clearing a prefix whose secrets were all deleted on the
+  source, remove those secrets on the targets by hand. A target whose
+  own listing fails is skipped and the error reported; other targets are
+  still pruned.
+- **Listed but unreadable secrets are kept.** A source secret that
+  appears in the listing but cannot be read (for example a KV v2 secret
+  whose latest version is deleted) still exists on the source, so it is
+  neither copied nor pruned from targets.
+- Each deletion is logged at info level, and the per-prefix summary line
+  reports `keys_pruned`.
+- Try it first on a non-production target: with debug logging and a
+  copy of your config, run `./vsync -once` and read the `pruned secret`
+  lines.
