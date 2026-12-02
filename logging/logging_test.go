@@ -59,3 +59,11 @@ func TestNewInvalidLevel(t *testing.T) {
 		}
 	}
 }
+
+func TestNewInvalidFormat(t *testing.T) {
+	for _, format := range []string{"yaml", "xml", "jsonl"} {
+		if _, err := New("info", format); err == nil {
+			t.Errorf("New(info, %q): want error, got nil", format)
+		}
+	}
+}

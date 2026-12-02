@@ -1,0 +1,8 @@
+# Local configuration (may reference real Vault addresses and cert paths)
+/config.yaml
+
+# Build output
+/vsync
+
+# Tooling
+/.crush/

@@ -14,24 +14,20 @@ import (
 	"github.com/the-maldridge/vsync/config"
 )
 
-// vaultClient pairs a Vault API client with a short label used in logs.
-type vaultClient struct {
+// Client pairs a Vault API client with a short label used in logs.
+type Client struct {
 	client *api.Client
 	label  string
 }
 
-// Client is an exported alias for vaultClient so external packages can
-// name the type returned by NewVaultClient.
-type Client = vaultClient
-
 // NewVaultClient wraps an authenticated Vault API client with a label
 // used in log messages.
-func NewVaultClient(client *api.Client, label string) *vaultClient {
-	return &vaultClient{client: client, label: label}
+func NewVaultClient(client *api.Client, label string) *Client {
+	return &Client{client: client, label: label}
 }
 
 // Label returns the log label for this Vault.
-func (v *vaultClient) Label() string { return v.label }
+func (v *Client) Label() string { return v.label }
 
 // kvClient abstracts KV v1 and v2 Get/Put operations.
 type kvClient interface {
@@ -166,7 +162,7 @@ func isNotFound(err error) bool {
 
 // SyncAll syncs every configured prefix from the source to all targets.
 // Per-prefix failures are aggregated and returned via errors.Join.
-func SyncAll(ctx context.Context, logger *slog.Logger, source *vaultClient, targets []*vaultClient, prefixes []config.PrefixConfig) error {
+func SyncAll(ctx context.Context, logger *slog.Logger, source *Client, targets []*Client, prefixes []config.PrefixConfig) error {
 	var errs []error
 	for _, prefix := range prefixes {
 		if err := SyncPrefix(ctx, logger, source, targets, prefix); err != nil {
@@ -180,7 +176,7 @@ func SyncAll(ctx context.Context, logger *slog.Logger, source *vaultClient, targ
 // targets. The prefix is enumerated recursively on the source; each
 // leaf secret is written to every target. Per-leaf and per-target
 // errors are collected and returned joined.
-func SyncPrefix(ctx context.Context, logger *slog.Logger, source *vaultClient, targets []*vaultClient, prefix config.PrefixConfig) error {
+func SyncPrefix(ctx context.Context, logger *slog.Logger, source *Client, targets []*Client, prefix config.PrefixConfig) error {
 	mount := prefix.SourceMount
 	if mount == "" {
 		mount = "secret"
@@ -199,7 +195,7 @@ func SyncPrefix(ctx context.Context, logger *slog.Logger, source *vaultClient, t
 	for _, t := range targets {
 		targetMount := prefix.TargetMount
 		if targetMount == "" {
-			targetMount = prefix.SourceMount
+			targetMount = "secret"
 		}
 		tkv, err := kvFor(t.client, targetMount, prefix.KVVersion)
 		if err != nil {

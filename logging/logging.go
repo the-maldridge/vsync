@@ -15,10 +15,15 @@ func New(level, format string) (*slog.Logger, error) {
 	if err != nil {
 		return nil, err
 	}
+	opts := &slog.HandlerOptions{Level: lvl}
 	var handler slog.Handler
-	handler = slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl})
-	if strings.EqualFold(format, "json") {
-		handler = slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: lvl})
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "text", "":
+		handler = slog.NewTextHandler(os.Stderr, opts)
+	case "json":
+		handler = slog.NewJSONHandler(os.Stderr, opts)
+	default:
+		return nil, fmt.Errorf("unknown log format %q (want text or json)", format)
 	}
 	return slog.New(handler).With("component", "vsync"), nil
 }
