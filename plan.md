@@ -6,8 +6,8 @@ consistent and up-to-date.
 
 ### Change (What)
 
-1. Authentication Mechanism: Implement support for any supported Vault authentication mechanism (e.g., token, userpass,
-approle, etc.).
+1. Authentication Mechanism: Authenticate to every Vault with the TLS certificate (`cert`) auth method. Other methods
+(token, userpass, approle, etc.) are out of scope for now; the `auth` package is the place to add them.
 2. Vault Package Usage: Use the official HashiCorp Vault Go packages (https://github.com/hashicorp/vault).
 3. Synchronization Logic: Implement a unidirectional synchronization logic to sync KV v1 and v2 prefixes from the source
 Vault to the target Vaults.
@@ -15,6 +15,10 @@ Vault to the target Vaults.
 using a YAML file.
 5. Error Handling and Logging: Implement robust error handling and logging using Go's built-in `log/slog` package to
 ensure the application can gracefully handle errors and provide useful logs for debugging.
+6. Run Modes: Run as a daemon that syncs every `sync_interval` (default), or with `-once` as a single pass that exits
+non-zero on failure, for cron or systemd timers.
+7. Non-goals: Deletions on the source are not propagated to targets, and nothing is synced from targets back to the
+source.
 
 ### Impact (So What)
 
@@ -27,7 +31,7 @@ ensure the application can gracefully handle errors and provide useful logs for 
 
 1. Define the Application Structure
   • Create a new Go module with `go mod init github.com/the-maldridge/vsync`.
-  • Define the main application package and its sub-packages (e.g., `auth`, `kv`, `sync`, `config`, `logging`).
+  • Define the main application package and its sub-packages (`auth`, `kv`, `config`, `logging`; the sync logic lives in `kv`).
 2. Authentication Mechanism
   • Implement the `auth` package to handle different authentication mechanisms.
   • Use the official Vault Go packages to authenticate and obtain a client.
@@ -46,7 +50,7 @@ ensure the application can gracefully handle errors and provide useful logs for 
   • Implement the main application logic in the `main.go` file.
   • Parse the YAML configuration file and initialize the authentication client.
   • Call the KV synchronization logic to sync data from the source Vault to the target Vaults.
-  • Implement a loop to continuously sync data at a specified interval (e.g., every 5 minutes).
+  • Implement a loop to continuously sync data at a specified interval (e.g., every 5 minutes), plus a `-once` mode.
 
 
 ### Critical Files
@@ -63,7 +67,7 @@ ensure the application can gracefully handle errors and provide useful logs for 
   • Create a new Go module with `go mod init github.com/the-maldridge/vsync`.
   • Create the necessary directories and files.
 2. Implement Authentication Logic
-  • Implement the `auth` package to support different authentication mechanisms.
+  • Implement the `auth` package for cert auth, with a `Login` that can be repeated to refresh the token.
   • Use the official Vault Go packages to authenticate and obtain a client.
 3. Implement KV Synchronization Logic
   • Implement the `kv` package to handle the synchronization logic.
@@ -80,4 +84,4 @@ ensure the application can gracefully handle errors and provide useful logs for 
   • Implement the main application logic in the `main.go` file.
   • Parse the YAML configuration file and initialize the authentication client.
   • Call the KV synchronization logic to sync data from the source Vault to the target Vaults.
-  • Implement a loop to continuously sync data at a specified interval.
+  • Implement a loop to continuously sync data at a specified interval, plus a `-once` flag for a single pass.
