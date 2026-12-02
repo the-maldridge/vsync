@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -50,21 +51,45 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	logger.Info("authenticated", "vault", label(cfg.Source))
-	sourceClient := kv.NewVaultClient(source, label(cfg.Source))
+	logger.Info("authenticated", "vault", auth.Label(cfg.Source))
+	sourceClient := kv.NewVaultClient(source, auth.Label(cfg.Source))
 
-	var targets []*kv.Client
+	type target struct {
+		cfg    config.VaultConfig
+		client *kv.Client
+	}
+	var targets []target
 	for _, t := range cfg.Targets {
 		client, err := auth.Build(ctx, t)
 		if err != nil {
 			return err
 		}
-		logger.Info("authenticated", "vault", label(t))
-		targets = append(targets, kv.NewVaultClient(client, label(t)))
+		logger.Info("authenticated", "vault", auth.Label(t))
+		targets = append(targets, target{cfg: t, client: kv.NewVaultClient(client, auth.Label(t))})
 	}
 
+	// Each pass logs in again first. The daemon is long-lived and cert
+	// auth tokens expire, so a login at startup alone would leave every
+	// later pass failing with permission denied. Passes that start
+	// right after startup log in twice, which is harmless.
 	syncOnce := func() error {
-		return kv.SyncAll(ctx, logger, sourceClient, targets, cfg.Prefixes)
+		if err := auth.Login(ctx, source, cfg.Source); err != nil {
+			return fmt.Errorf("refresh source token: %w", err)
+		}
+		var errs []error
+		live := make([]*kv.Client, 0, len(targets))
+		for _, t := range targets {
+			if err := auth.Login(ctx, t.client.API(), t.cfg); err != nil {
+				// Skip this target for the pass; the others still sync.
+				errs = append(errs, fmt.Errorf("refresh target token: %w", err))
+				continue
+			}
+			live = append(live, t.client)
+		}
+		if err := kv.SyncAll(ctx, logger, sourceClient, live, cfg.Prefixes); err != nil {
+			errs = append(errs, err)
+		}
+		return errors.Join(errs...)
 	}
 
 	if once {
@@ -97,11 +122,4 @@ func runLoop(ctx context.Context, logger *slog.Logger, interval time.Duration, f
 			}
 		}
 	}
-}
-
-func label(v config.VaultConfig) string {
-	if v.Name != "" {
-		return v.Name
-	}
-	return v.Address
 }

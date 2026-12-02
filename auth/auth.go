@@ -16,10 +16,7 @@ import (
 // configuration. It connects over TLS with the configured client
 // certificate, then logs in via the Vault cert auth method.
 func Build(ctx context.Context, vault config.VaultConfig) (*api.Client, error) {
-	label := vault.Name
-	if label == "" {
-		label = vault.Address
-	}
+	label := Label(vault)
 
 	tlsCfg := &api.TLSConfig{
 		CACert:        vault.TLS.CACert,
@@ -35,6 +32,18 @@ func Build(ctx context.Context, vault config.VaultConfig) (*api.Client, error) {
 		return nil, fmt.Errorf("vault %q: create TLS client: %w", label, err)
 	}
 
+	if err := Login(ctx, client, vault); err != nil {
+		return nil, err
+	}
+	return client, nil
+}
+
+// Login performs a cert auth login on an existing client and installs
+// the resulting token on it. Call it again to replace a token that has
+// expired or been revoked; cert login is cheap and needs no old token.
+func Login(ctx context.Context, client *api.Client, vault config.VaultConfig) error {
+	label := Label(vault)
+
 	opts := []cert.LoginOption{cert.WithMountPath(vault.Cert.MountPath)}
 	if vault.Cert.Role != "" {
 		opts = append(opts, cert.WithRole(vault.Cert.Role))
@@ -42,20 +51,23 @@ func Build(ctx context.Context, vault config.VaultConfig) (*api.Client, error) {
 
 	method, err := cert.NewCertAuth(opts...)
 	if err != nil {
-		return nil, fmt.Errorf("vault %q: build cert auth method: %w", label, err)
+		return fmt.Errorf("vault %q: build cert auth method: %w", label, err)
 	}
 
 	secret, err := client.Auth().Login(ctx, method)
 	if err != nil {
-		return nil, fmt.Errorf("vault %q: cert auth login: %w", label, err)
+		return fmt.Errorf("vault %q: cert auth login: %w", label, err)
 	}
-
-	// Login already sets the token on the client; this is a defensive
-	// check in case a future auth method returns the token without
-	// applying it.
-	if secret != nil && secret.Auth != nil && secret.Auth.ClientToken != "" {
-		client.SetToken(secret.Auth.ClientToken)
+	if secret == nil || secret.Auth == nil || secret.Auth.ClientToken == "" {
+		return fmt.Errorf("vault %q: cert auth login returned no token", label)
 	}
+	return nil
+}
 
-	return client, nil
+// Label returns the human-readable name of a Vault for logs and errors.
+func Label(vault config.VaultConfig) string {
+	if vault.Name != "" {
+		return vault.Name
+	}
+	return vault.Address
 }

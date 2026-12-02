@@ -38,4 +38,7 @@ timer.
 
 - Prefixes are walked recursively on the source; every secret is written
   to every target.
+- Every pass logs in again with the client certificate before syncing,
+  so expiring Vault tokens do not stall the daemon. If a target's login
+  fails, that target is skipped for the pass and the error is reported.
 - Secrets deleted on the source are not deleted from the targets.

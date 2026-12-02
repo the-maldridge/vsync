@@ -26,6 +26,9 @@ func NewVaultClient(client *api.Client, label string) *Client {
 	return &Client{client: client, label: label}
 }
 
+// API returns the underlying Vault API client.
+func (v *Client) API() *api.Client { return v.client }
+
 // Label returns the log label for this Vault.
 func (v *Client) Label() string { return v.label }
 
