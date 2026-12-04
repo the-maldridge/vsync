@@ -1,0 +1,35 @@
+version: 2
+
+before:
+  hooks:
+    - go test -race ./...
+
+builds:
+  - main: .
+    binary: vsync
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    goos: [linux, darwin, freebsd]
+    goarch: [amd64, arm64]
+    ignore:
+      - {goos: freebsd, goarch: arm64}
+    ldflags:
+      - -X main.version={{.Version}} -X main.commit={{.FullCommit}} -X main.date={{.CommitDate}}
+
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - config.example.yaml
+
+checksum:
+  name_template: SHA256SUMS
+
+changelog:
+  use: github
+  filters:
+    exclude: ['^Merge ']
+
+release:
+  prerelease: auto

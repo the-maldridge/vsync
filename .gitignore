@@ -6,3 +6,6 @@
 
 # Tooling
 /.crush/
+
+# Release output
+/dist/
